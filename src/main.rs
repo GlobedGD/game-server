@@ -44,6 +44,8 @@ pub mod handler;
 pub mod load_calculator;
 pub mod player_state;
 
+#[cfg(feature = "fake_players")]
+pub mod fake_players;
 #[cfg(feature = "scripting")]
 pub mod scripting;
 pub mod session_manager;
