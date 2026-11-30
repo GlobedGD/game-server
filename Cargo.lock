@@ -731,7 +731,6 @@ dependencies = [
  "arc-swap",
  "atomic_float",
  "bitpiece",
- "blake3",
  "build-time",
  "const-default",
  "dashmap",
@@ -751,8 +750,6 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
  "validator",
 ]
 
