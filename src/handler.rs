@@ -54,7 +54,7 @@ use crate::{
 };
 
 #[cfg(feature = "fake_players")]
-use crate::fake_players::FakePlayerState;
+use {crate::fake_players::FakePlayerState, rustc_hash::FxHashMap, std::time::Instant};
 
 struct CentralRoom {
     pub passcode: u32,
@@ -86,7 +86,9 @@ pub struct ConnectionHandler {
     cached_load: AtomicF32,
 
     #[cfg(feature = "fake_players")]
-    fake_player_states: Mutex<Vec<FakePlayerLevelState>>,
+    fake_player_states: Mutex<FxHashMap<i32, FakePlayerLevelState>>,
+    #[cfg(feature = "fake_players")]
+    fake_player_last_update: Mutex<Instant>,
 }
 
 pub type ClientStateHandle = Arc<ClientState<ConnectionHandler>>;
@@ -132,6 +134,7 @@ pub struct BorrowedLevelScript<'a> {
 struct FakePlayerLevelState {
     state: FakePlayerState,
     session: Weak<GameSession>,
+    icons: PlayerIconData,
 }
 
 impl AppHandler for ConnectionHandler {
@@ -452,6 +455,10 @@ impl ConnectionHandler {
             load_calculator,
             cached_status_data: Mutex::new(SrvStatusData::default()),
             cached_load: AtomicF32::new(0.0),
+            #[cfg(feature = "fake_players")]
+            fake_player_states: Mutex::new(FxHashMap::default()),
+            #[cfg(feature = "fake_players")]
+            fake_player_last_update: Mutex::new(Instant::now()),
         }
     }
 
@@ -879,8 +886,8 @@ impl ConnectionHandler {
 
             let mut reqs_data = level_data.reborrow().init_display_datas(requests.len() as u32);
             for (i, req) in requests.iter().enumerate() {
-                let p = reqs_data.reborrow().get(i as u32);
-                self.encode_player(*req, is_mod, p);
+                let mut p = reqs_data.reborrow().get(i as u32);
+                self.find_and_encode_player(*req, is_mod, p.reborrow());
             }
 
             // encode events
@@ -902,13 +909,18 @@ impl ConnectionHandler {
         Ok(())
     }
 
-    fn encode_player(&self, id: i32, is_mod: bool, mut p: player_display_data::Builder) {
+    fn find_and_encode_player(
+        &self,
+        id: i32,
+        we_are_mod: bool,
+        mut p: player_display_data::Builder<'_>,
+    ) {
         if let Some(client) = self.find_client(id)
             && let Some(adata) = client.account_data()
         {
             let settings = client.settings();
             // don't send if they wanna be hidden and we aren't a moderator
-            if is_mod || !settings.hide_in_level {
+            if we_are_mod || !settings.hide_in_level {
                 let icons = client.icons();
                 p.set_account_id(adata.account_id);
                 p.set_user_id(adata.user_id);
@@ -916,7 +928,7 @@ impl ConnectionHandler {
                 icons.encode(p.reborrow().init_icons());
 
                 if let Some(data) = &*client.user_data()
-                    && (is_mod || !settings.hide_roles)
+                    && (we_are_mod || !settings.hide_roles)
                     && (!data.role_ids.is_empty() || data.name_color.is_some())
                 {
                     let mut p = p.init_special_data();
@@ -936,7 +948,20 @@ impl ConnectionHandler {
                 }
             }
         } else {
-            debug!("Player data not found for account ID {id}");
+            #[cfg(feature = "fake_players")]
+            {
+                let states = self.fake_player_states.lock();
+                if let Some(s) = states.get(&id) {
+                    p.set_account_id(id);
+                    p.set_user_id(id);
+                    p.set_username(&s.state.config().username);
+                    s.icons.encode(p.reborrow().init_icons());
+                    return;
+                }
+            }
+
+            debug!("Player data not found for account ID {}", id);
+            p.set_account_id(0);
         }
     }
 
@@ -1405,23 +1430,29 @@ impl ConnectionHandler {
     fn init_fake_players(&self, dir: &Path) -> anyhow::Result<()> {
         let server = self.server();
         let players = crate::fake_players::parse_players(dir)?;
-        let mut states = Vec::with_capacity(players.len());
+        let mut states = FxHashMap::default();
 
         for player in players {
-            // TODO: use our server id
-            let s_id = SessionId::from_parts(0, player.level_id, 0);
-            let session = self.session_manager.get_or_create_session(
-                s_id.as_u64(),
-                player.account_id,
-                false,
-                false,
+            info!(
+                "Joining fake player {} ({}) to level {}",
+                player.username, player.account_id, player.level_id
             );
+            // TODO: use our server id
+            let s_id = SessionId::from_parts_vanilla(0, player.level_id, 0);
+            let session =
+                self.session_manager.get_or_create_session(s_id, player.account_id, false);
 
             session.add_player(player.account_id, false);
-            states.push(FakePlayerLevelState {
-                state: FakePlayerState::new(player),
-                session: Arc::downgrade(&session),
-            });
+
+            let id = player.account_id;
+            states.insert(
+                id,
+                FakePlayerLevelState {
+                    state: FakePlayerState::new(player),
+                    session: Arc::downgrade(&session),
+                    icons: PlayerIconData::random(),
+                },
+            );
         }
 
         *self.fake_player_states.lock() = states;
@@ -1436,7 +1467,22 @@ impl ConnectionHandler {
 
     #[cfg(feature = "fake_players")]
     fn update_fake_players(&self) {
-        let states = self.fake_player_states.lock();
+        let mut states = self.fake_player_states.lock();
+        let now = Instant::now();
+        let elapsed = {
+            let mut last = self.fake_player_last_update.lock();
+            let elapsed = now.duration_since(*last);
+            *last = now;
+            elapsed
+        };
+
+        for state in states.values_mut() {
+            if let Some(session) = state.session.upgrade() {
+                let data = state.state.advance(elapsed.as_secs_f32());
+                let mut vec = SmallVec::<[OwnedEvent; 10]>::new();
+                session.update_player(data, self, &mut vec);
+            }
+        }
     }
 }
 

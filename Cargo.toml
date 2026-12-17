@@ -15,7 +15,7 @@ codegen-units = 4
 [dependencies]
 heapless = "0.9.3"
 parking_lot = { version = "0.13.0", features = ["send_guard"] }
-rand = "0.10.3"
+rand = "0.10.5"
 server-shared = { git = "https://github.com/GlobedGD/server-shared", rev = "v10", features = [
     "game",
     "srvc",

@@ -410,6 +410,13 @@ impl PlayerState {
             PlayerDataKind::Dual { player1, player2: _ } => player1,
         }
     }
+
+    pub fn player1_mut(&mut self) -> &mut PlayerObjectData {
+        match &mut self.data_kind {
+            PlayerDataKind::Single { player } => player,
+            PlayerDataKind::Dual { player1, player2: _ } => player1,
+        }
+    }
 }
 
 pub struct CameraRange {
